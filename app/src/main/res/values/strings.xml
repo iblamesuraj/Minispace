@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MiniSpace</string>
+    <string name="widget_description">MiniSpace home-screen companion widget</string>
+    <string name="wallpaper_description">Loop a selected video as a muted live wallpaper</string>
+</resources>
