@@ -2,6 +2,7 @@ package com.minispace.app
 
 import android.appwidget.AppWidgetManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -33,24 +34,36 @@ class WidgetConfigureActivity : ComponentActivity() {
             AppWidgetManager.INVALID_APPWIDGET_ID
         )
         setResult(RESULT_CANCELED, intent)
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            Toast.makeText(this, "Android did not provide a widget ID.", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         setContent {
             val scope = rememberCoroutineScope()
             val widgets by MiniSpaceDatabase.get(this).widgetDao().observeAll()
                 .collectAsState(initial = emptyList())
             WidgetConfigScreen(widgets) { selectedId ->
                 scope.launch {
-                    getSharedPreferences("widget_instances", MODE_PRIVATE).edit()
-                        .putLong("item_$appWidgetId", selectedId)
-                        .apply()
-                    if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                        val glanceId = GlanceAppWidgetManager(this@WidgetConfigureActivity)
-                            .getGlanceIdBy(appWidgetId)
-                        MiniSpaceGlanceWidget().update(this@WidgetConfigureActivity, glanceId)
-                        setResult(
-                            RESULT_OK,
-                            intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                        )
+                    val saved = getSharedPreferences(WidgetInstanceConfig.PREFERENCES, MODE_PRIVATE)
+                        .edit()
+                        .putLong(WidgetInstanceConfig.key(appWidgetId), selectedId)
+                        .commit()
+                    if (!saved) {
+                        Toast.makeText(
+                            this@WidgetConfigureActivity,
+                            "Couldn't save this widget selection. Please try again.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@launch
                     }
+                    val glanceId = GlanceAppWidgetManager(this@WidgetConfigureActivity)
+                        .getGlanceIdBy(appWidgetId)
+                    MiniSpaceGlanceWidget().update(this@WidgetConfigureActivity, glanceId)
+                    setResult(
+                        RESULT_OK,
+                        intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                    )
                     finish()
                 }
             }

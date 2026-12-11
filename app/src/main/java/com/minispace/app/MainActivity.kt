@@ -104,11 +104,13 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MiniSpaceDashboard() }
+        val videoUri = intent.getStringExtra(EXTRA_WIDGET_VIDEO_URI)
+        setContent { MiniSpaceDashboard(videoUri) }
     }
 
     companion object {
         const val VIDEO_URI_KEY = "video_uri"
+        const val EXTRA_WIDGET_VIDEO_URI = "com.minispace.app.extra.WIDGET_VIDEO_URI"
     }
 }
 
@@ -139,7 +141,7 @@ private val backdrops = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MiniSpaceDashboard() {
+private fun MiniSpaceDashboard(initialVideoUri: String?) {
     val context = LocalContext.current
     val database = remember { MiniSpaceDatabase.get(context) }
     val preferences = remember { MiniSpacePreferences(context) }
@@ -181,7 +183,8 @@ private fun MiniSpaceDashboard() {
             if (permissionSaved) {
                 scope.launch {
                     val item = widgets.firstOrNull { it.id == id } ?: return@launch
-                    database.widgetDao().updateContent(id, item.title, uri.toString())
+                    val title = if (item.type == "video") readableMediaName(context, uri) else item.title
+                    database.widgetDao().updateContent(id, title, uri.toString())
                     refreshMiniSpaceWidgets(context)
                     if (item.type == "video") {
                         context.getSharedPreferences("minispace", 0).edit()
@@ -226,6 +229,11 @@ private fun MiniSpaceDashboard() {
         while (true) {
             clockNow = LocalDateTime.now()
             delay(1_000)
+        }
+    }
+    LaunchedEffect(initialVideoUri) {
+        if (!initialVideoUri.isNullOrBlank()) {
+            playback = PlaybackRequest(listOf(initialVideoUri), false)
         }
     }
 
@@ -400,6 +408,16 @@ private fun MiniSpaceDashboard() {
                                         refreshMiniSpaceWidgets(context)
                                     }
                                 },
+                                onAspectModeChange = { mode ->
+                                    scope.launch {
+                                        database.widgetDao().updateVideoAspectMode(item.id, mode)
+                                        refreshMiniSpaceWidgets(context)
+                                    }
+                                },
+                                onChangeVideo = {
+                                    pendingWidgetId = item.id
+                                    openDocument.launch(arrayOf("video/*"))
+                                },
                                 onDelete = {
                                     scope.launch { database.widgetDao().delete(item.id); refreshMiniSpaceWidgets(context) }
                                 },
@@ -418,7 +436,7 @@ private fun MiniSpaceDashboard() {
                         }
                     }
                     item {
-                        Text("Home-screen placement and resize handles are controlled by your launcher. Add MiniSpace above to place the live clock widget.",
+                        Text("Home-screen placement and resize handles are controlled by your launcher. Add multiple MiniSpace widgets and configure each to show a saved dashboard card.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .65f),
                             modifier = Modifier.padding(top = 6.dp))
                     }
@@ -603,6 +621,8 @@ private fun WidgetCard(
     onOpen: () -> Unit,
     onResize: () -> Unit,
     onToggleClock: () -> Unit,
+    onAspectModeChange: (String) -> Unit,
+    onChangeVideo: () -> Unit,
     onDelete: () -> Unit,
     onMove: (Int) -> Unit
 ) {
@@ -676,6 +696,23 @@ private fun WidgetCard(
                     Text(if (widget.data.isBlank()) "Select a file or add a video link to get started."
                         else if (widget.type == "video") "Tap to play in MiniSpace" else "Tap to open in YouTube",
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .72f))
+                    if (widget.type == "video") {
+                        TextButton(onClick = onChangeVideo) { Text("Change video") }
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf(
+                                "original" to "Original",
+                                "fit" to "Fit",
+                                "fill" to "Fill",
+                                "crop" to "Crop"
+                            ).forEach { (mode, label) ->
+                                AssistChip(
+                                    onClick = { onAspectModeChange(mode) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.padding(end = 5.dp)
+                                )
+                            }
+                        }
+                    }
                     FilledTonalButton(onClick = onOpen, modifier = Modifier.padding(top = 8.dp)) {
                         Icon(Icons.Default.PlayArrow, null); Text(if (widget.type == "video") "Play video" else "Open video")
                     }
@@ -795,7 +832,7 @@ private fun MediaDialog(request: PlaybackRequest, onDismiss: () -> Unit) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItems(request.uris.map { MediaItem.fromUri(Uri.parse(it)) })
             prepare()
-            playWhenReady = request.audio
+            playWhenReady = true
         }
     }
     var playing by remember { mutableStateOf(player.isPlaying) }

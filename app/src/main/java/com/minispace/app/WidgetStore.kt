@@ -25,7 +25,8 @@ data class DashboardWidget(
     val title: String,
     val data: String = "",
     val orderIndex: Int = 0,
-    val size: Int = 1
+    val size: Int = 1,
+    val videoAspectMode: String = "original"
 )
 
 @Dao
@@ -42,6 +43,9 @@ interface WidgetDao {
     @Query("UPDATE dashboard_widgets SET size = :size WHERE id = :id")
     suspend fun updateSize(id: Long, size: Int)
 
+    @Query("UPDATE dashboard_widgets SET videoAspectMode = :mode WHERE id = :id")
+    suspend fun updateVideoAspectMode(id: Long, mode: String)
+
     @Query("UPDATE dashboard_widgets SET orderIndex = :orderIndex WHERE id = :id")
     suspend fun updateOrder(id: Long, orderIndex: Int)
 
@@ -49,7 +53,7 @@ interface WidgetDao {
     suspend fun delete(id: Long)
 }
 
-@Database(entities = [DashboardWidget::class], version = 1, exportSchema = false)
+@Database(entities = [DashboardWidget::class], version = 2, exportSchema = false)
 abstract class MiniSpaceDatabase : RoomDatabase() {
     abstract fun widgetDao(): WidgetDao
 
@@ -61,7 +65,15 @@ abstract class MiniSpaceDatabase : RoomDatabase() {
                 context.applicationContext,
                 MiniSpaceDatabase::class.java,
                 "minispace.db"
-            ).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+        }
+
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE dashboard_widgets ADD COLUMN videoAspectMode TEXT NOT NULL DEFAULT 'original'"
+                )
+            }
         }
     }
 }

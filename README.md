@@ -8,13 +8,14 @@ MiniSpace is a native Android app for creating and managing a personal mini-widg
 - Create either digital or analog clocks; write and edit notes; open installed apps; search and browse websites in the in-app browser.
 - Pick local videos, audio and photos through Android's Storage Access Framework. Read grants are persisted so selected files remain available after restarting the app. If a file is moved, deleted or becomes inaccessible, select it again.
 - Play local video in the in-app Media3 player and selected audio with play/pause, previous/next, track title and seek progress. YouTube links are opened through Android's supported YouTube/web handler; MiniSpace does not simulate continuous YouTube playback in a launcher widget.
-- Add multiple resizable MiniSpace widgets to the launcher. Each instance can be configured to summarize a different dashboard card; tapping opens MiniSpace to use that card.
+- Add multiple resizable MiniSpace widgets to the launcher. Each instance is mapped by its Android AppWidget ID to a saved dashboard card. Local-video instances show a generated thumbnail, filename and a play action that opens Media3 in MiniSpace.
+- Choose Original, Fit, Fill or Crop independently for each local-video card. The Glance widget recalculates its preview for the launcher's current width/height, preserves source aspect ratio, and uses fit or non-distorting crop behavior. This preference and each video URI are stored with that dashboard card.
 - Switch dark/light appearance and choose a dashboard background.
 - Set a selected local video as an optional muted live wallpaper; Android controls preview and confirmation.
 
 ## Android widget limitations
 
-The Android launcher owns home-screen placement, grid alignment and resize handles. Applications cannot freely position or overlap widgets outside the launcher's grid. Home-screen widgets show a compact title/summary and open the selected card in MiniSpace; detailed media playback controls, photo browsing and editing are handled in the app, where Android permits them. Continuous video playback is not supported inside ordinary home-screen widgets. A selected local video can instead play in-app or be used as a live wallpaper.
+The Android launcher owns home-screen placement, grid alignment and resize handles. Applications cannot freely position or overlap widgets outside the launcher's grid. Home-screen widgets show a title/summary and open the selected card in MiniSpace. Local-video widgets additionally show a thumbnail and play action; video playback itself happens in the app because continuous playback is not supported inside ordinary home-screen widgets. Photo browsing, music controls and editing are also handled in MiniSpace.
 
 The Storage Access Framework grants access to the files the user selects, so MiniSpace does not request broad storage permissions.
 
