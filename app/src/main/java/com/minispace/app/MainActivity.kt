@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.widget.Toast
 import android.provider.OpenableColumns
 import android.media.MediaMetadataRetriever
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -76,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +113,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val VIDEO_URI_KEY = "video_uri"
         const val EXTRA_WIDGET_VIDEO_URI = "com.minispace.app.extra.WIDGET_VIDEO_URI"
+        private const val TAG = "MiniSpaceDashboard"
     }
 }
 
@@ -123,7 +126,7 @@ private data class WidgetKind(
 
 private val widgetKinds = listOf(
     WidgetKind("youtube", "YouTube", "Open a video from YouTube", "▶"),
-    WidgetKind("video", "Local video", "Play a video from your phone", "▣"),
+    WidgetKind(WidgetTypes.LOCAL_VIDEO, "Local video", "Play a video from your phone", "▣"),
     WidgetKind("music", "Music", "Listen to selected audio", "♫"),
     WidgetKind("gallery", "Gallery", "Rotate through selected photos", "▧"),
     WidgetKind("browser", "Browser", "Search or open a website", "◎"),
@@ -161,7 +164,7 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
         surface = Color.White
     )
 
-    var pendingWidgetId by remember { mutableStateOf<Long?>(null) }
+    var pendingWidgetId by rememberSaveable { mutableStateOf<Long?>(null) }
     var youtubeDialog by remember { mutableStateOf<Long?>(null) }
     var noteDialog by remember { mutableStateOf<DashboardWidget?>(null) }
     var shortcutDialog by remember { mutableStateOf<Long?>(null) }
@@ -178,22 +181,32 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }.onFailure {
+                Log.e(TAG, "Failed to persist access to selected video: $uri", it)
                 Toast.makeText(context, "Access could not be saved. Please select the file again.", Toast.LENGTH_LONG).show()
             }.isSuccess
             if (permissionSaved) {
                 scope.launch {
-                    val item = widgets.firstOrNull { it.id == id } ?: return@launch
-                    val title = if (item.type == "video") readableMediaName(context, uri) else item.title
-                    database.widgetDao().updateContent(id, title, uri.toString())
-                    refreshMiniSpaceWidgets(context)
-                    if (item.type == "video") {
+                    try {
+                        val item = database.widgetDao().getById(id)
+                            ?: error("Local video card $id no longer exists")
+                        check(item.type == WidgetTypes.LOCAL_VIDEO) {
+                            "Selected file was returned for a non-video card (id=$id, type=${item.type})"
+                        }
+                        val title = readableMediaName(context, uri)
+                        check(database.widgetDao().updateContent(id, title, uri.toString()) == 1) {
+                            "Local video card $id could not be updated"
+                        }
                         context.getSharedPreferences("minispace", 0).edit()
                             .putString(MainActivity.VIDEO_URI_KEY, uri.toString()).apply()
+                        refreshMiniSpaceWidgets(context)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Failed to save selected video for card $id", error)
+                        Toast.makeText(context, "Couldn't save this video. Please try selecting it again.", Toast.LENGTH_LONG).show()
                     }
                 }
-            } else scope.launch { database.widgetDao().delete(id); refreshMiniSpaceWidgets(context) }
+            } else scope.launch { removeEmptyCard(database, id); refreshMiniSpaceWidgets(context) }
         } else if (id != null) {
-            scope.launch { database.widgetDao().delete(id); refreshMiniSpaceWidgets(context) }
+            scope.launch { removeEmptyCard(database, id); refreshMiniSpaceWidgets(context) }
         }
         pendingWidgetId = null
     }
@@ -210,17 +223,25 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
             }
             if (permissionsSaved) {
                 scope.launch {
-                    val item = widgets.firstOrNull { it.id == id } ?: return@launch
-                    val title = if (item.type == "music") readableMediaName(context, uris.first()) else item.title
-                    database.widgetDao().updateContent(id, title, uris.joinToString("|"))
-                    refreshMiniSpaceWidgets(context)
+                    try {
+                        val item = database.widgetDao().getById(id)
+                            ?: error("Media card $id no longer exists")
+                        val title = if (item.type == "music") readableMediaName(context, uris.first()) else item.title
+                        check(database.widgetDao().updateContent(id, title, uris.joinToString("|")) == 1) {
+                            "Media card $id could not be updated"
+                        }
+                        refreshMiniSpaceWidgets(context)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Failed to save selected files for card $id", error)
+                        Toast.makeText(context, "Couldn't save the selected files.", Toast.LENGTH_LONG).show()
+                    }
                 }
             } else {
                 Toast.makeText(context, "Some selected files could not be kept. Please choose them again.", Toast.LENGTH_LONG).show()
-                scope.launch { database.widgetDao().delete(id); refreshMiniSpaceWidgets(context) }
+                scope.launch { removeEmptyCard(database, id); refreshMiniSpaceWidgets(context) }
             }
         } else if (id != null) {
-            scope.launch { database.widgetDao().delete(id); refreshMiniSpaceWidgets(context) }
+            scope.launch { removeEmptyCard(database, id); refreshMiniSpaceWidgets(context) }
         }
         pendingWidgetId = null
     }
@@ -323,12 +344,27 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                                     row.forEach { kind ->
                                         AddWidgetTile(kind, Modifier.weight(1f)) {
                                             scope.launch {
-                                                val id = database.widgetDao().insert(
-                                                    DashboardWidget(type = kind.id, title = kind.title, orderIndex = widgets.size)
-                                                )
+                                                val id = try {
+                                                    database.widgetDao().insert(
+                                                        DashboardWidget(
+                                                            type = kind.id,
+                                                            title = kind.title,
+                                                            orderIndex = widgets.size
+                                                        )
+                                                    )
+                                                } catch (error: Exception) {
+                                                    Log.e(TAG, "Failed to create ${kind.id} dashboard card", error)
+                                                    Toast.makeText(context, "Couldn't create this widget.", Toast.LENGTH_LONG).show()
+                                                    return@launch
+                                                }
+                                                if (id <= 0L) {
+                                                    Log.e(TAG, "Room returned an invalid ID for ${kind.id}: $id")
+                                                    Toast.makeText(context, "Couldn't create this widget.", Toast.LENGTH_LONG).show()
+                                                    return@launch
+                                                }
                                                 refreshMiniSpaceWidgets(context)
                                                 when (kind.id) {
-                                                    "video" -> { pendingWidgetId = id; openDocument.launch(arrayOf("video/*")) }
+                                                    WidgetTypes.LOCAL_VIDEO -> { pendingWidgetId = id; openDocument.launch(arrayOf("video/*")) }
                                                     "music" -> { pendingWidgetId = id; openMultiple.launch(arrayOf("audio/*")) }
                                                     "gallery" -> { pendingWidgetId = id; openMultiple.launch(arrayOf("image/*")) }
                                                     "youtube" -> youtubeDialog = id
@@ -369,7 +405,7 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                                 modifier = Modifier.animateContentSize(),
                                 onOpen = {
                                     when (item.type) {
-                                        "video" -> if (item.data.isNotBlank()) playback = PlaybackRequest(listOf(item.data), false)
+                                        WidgetTypes.LOCAL_VIDEO -> if (item.data.isNotBlank()) playback = PlaybackRequest(listOf(item.data), false)
                                         "music" -> {
                                             val files = item.data.split("|").filter(String::isNotBlank)
                                             if (files.isNotEmpty()) playback = PlaybackRequest(files, true)
@@ -528,6 +564,11 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
 
 private data class PlaybackRequest(val uris: List<String>, val audio: Boolean)
 
+private suspend fun removeEmptyCard(database: MiniSpaceDatabase, id: Long) {
+    val card = database.widgetDao().getById(id) ?: return
+    if (card.data.isBlank()) database.widgetDao().delete(id)
+}
+
 @Composable
 private fun HeroPanel(now: LocalDateTime, count: Int, onPin: () -> Unit, onWallpaper: () -> Unit) {
     Card(
@@ -678,8 +719,8 @@ private fun WidgetCard(
                         TextButton(onClick = onOpen) { Text("Next photo  ·  ${files.size} selected") }
                     } else Text("Choose photos to create a rotating gallery.")
                 }
-                "video", "youtube" -> {
-                    if (widget.data.isNotBlank() && widget.type == "video") {
+                WidgetTypes.LOCAL_VIDEO, "youtube" -> {
+                    if (widget.data.isNotBlank() && widget.type == WidgetTypes.LOCAL_VIDEO) {
                         LocalMediaThumbnail(
                             mediaUri = widget.data,
                             modifier = Modifier.fillMaxWidth().height(if (widget.size == 3) 220.dp else 132.dp).clip(RoundedCornerShape(15.dp))
@@ -694,9 +735,9 @@ private fun WidgetCard(
                         }
                     }
                     Text(if (widget.data.isBlank()) "Select a file or add a video link to get started."
-                        else if (widget.type == "video") "Tap to play in MiniSpace" else "Tap to open in YouTube",
+                        else if (widget.type == WidgetTypes.LOCAL_VIDEO) "Tap to play in MiniSpace" else "Tap to open in YouTube",
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .72f))
-                    if (widget.type == "video") {
+                    if (widget.type == WidgetTypes.LOCAL_VIDEO) {
                         TextButton(onClick = onChangeVideo) { Text("Change video") }
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             listOf(
@@ -714,7 +755,7 @@ private fun WidgetCard(
                         }
                     }
                     FilledTonalButton(onClick = onOpen, modifier = Modifier.padding(top = 8.dp)) {
-                        Icon(Icons.Default.PlayArrow, null); Text(if (widget.type == "video") "Play video" else "Open video")
+                        Icon(Icons.Default.PlayArrow, null); Text(if (widget.type == WidgetTypes.LOCAL_VIDEO) "Play video" else "Open video")
                     }
                 }
                 "music" -> {

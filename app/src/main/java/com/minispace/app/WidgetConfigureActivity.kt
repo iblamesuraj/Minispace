@@ -2,6 +2,7 @@ package com.minispace.app
 
 import android.appwidget.AppWidgetManager
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,13 +15,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.GlanceAppWidgetManager
@@ -41,38 +45,62 @@ class WidgetConfigureActivity : ComponentActivity() {
         }
         setContent {
             val scope = rememberCoroutineScope()
-            val widgets by MiniSpaceDatabase.get(this).widgetDao().observeAll()
-                .collectAsState(initial = emptyList())
-            WidgetConfigScreen(widgets) { selectedId ->
+            val database = remember { MiniSpaceDatabase.get(this) }
+            var widgets by remember { mutableStateOf<List<DashboardWidget>?>(null) }
+            var loadFailed by remember { mutableStateOf(false) }
+            androidx.compose.runtime.LaunchedEffect(database) {
+                try {
+                    database.widgetDao().observeAll().collect { widgets = it }
+                } catch (error: Exception) {
+                    Log.e(TAG, "Failed to load dashboard cards for widget $appWidgetId", error)
+                    loadFailed = true
+                }
+            }
+            WidgetConfigScreen(widgets, loadFailed) { selectedId ->
                 scope.launch {
-                    val saved = getSharedPreferences(WidgetInstanceConfig.PREFERENCES, MODE_PRIVATE)
-                        .edit()
-                        .putLong(WidgetInstanceConfig.key(appWidgetId), selectedId)
-                        .commit()
-                    if (!saved) {
+                    try {
+                        if (selectedId != 0L) {
+                            val selected = database.widgetDao().getById(selectedId)
+                                ?: error("Dashboard card $selectedId no longer exists")
+                            check(selected.type != WidgetTypes.LOCAL_VIDEO || selected.data.isNotBlank()) {
+                                "Select a video file in MiniSpace before adding this video card"
+                            }
+                        }
+                        database.homeWidgetConfigDao().save(
+                            HomeWidgetConfig(appWidgetId = appWidgetId, dashboardWidgetId = selectedId)
+                        )
+                        val glanceId = GlanceAppWidgetManager(this@WidgetConfigureActivity)
+                            .getGlanceIdBy(appWidgetId)
+                        MiniSpaceGlanceWidget().update(this@WidgetConfigureActivity, glanceId)
+                        setResult(
+                            RESULT_OK,
+                            intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                        )
+                        finish()
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Failed to configure Android widget $appWidgetId", error)
                         Toast.makeText(
                             this@WidgetConfigureActivity,
-                            "Couldn't save this widget selection. Please try again.",
+                            error.message ?: "Couldn't save this widget selection. Please try again.",
                             Toast.LENGTH_LONG
                         ).show()
-                        return@launch
                     }
-                    val glanceId = GlanceAppWidgetManager(this@WidgetConfigureActivity)
-                        .getGlanceIdBy(appWidgetId)
-                    MiniSpaceGlanceWidget().update(this@WidgetConfigureActivity, glanceId)
-                    setResult(
-                        RESULT_OK,
-                        intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                    )
-                    finish()
                 }
             }
         }
     }
+
+    companion object {
+        private const val TAG = "MiniSpaceWidgetConfig"
+    }
 }
 
 @Composable
-private fun WidgetConfigScreen(widgets: List<DashboardWidget>, onSelect: (Long) -> Unit) {
+private fun WidgetConfigScreen(
+    widgets: List<DashboardWidget>?,
+    loadFailed: Boolean,
+    onSelect: (Long) -> Unit
+) {
     MaterialTheme {
         Scaffold { insets ->
             Column(
@@ -81,23 +109,38 @@ private fun WidgetConfigScreen(widgets: List<DashboardWidget>, onSelect: (Long) 
             ) {
                 Text("Choose your home widget", style = MaterialTheme.typography.headlineSmall)
                 Text("Each launcher instance can show a different MiniSpace card.")
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item {
-                        WidgetChoice(title = "Digital clock", subtitle = "Time and date") { onSelect(0L) }
+                when {
+                    widgets == null && !loadFailed -> {
+                        CircularProgressIndicator()
+                        Text("Loading saved widgets…")
                     }
-                    items(widgets, key = { it.id }) { widget ->
-                        val description = when (widget.type) {
-                            "clock" -> "Digital or analog clock"
-                            "notes" -> widget.data.ifBlank { "Tap to write a note" }
-                            "video" -> "Local video"
-                            "youtube" -> "YouTube video"
-                            "music" -> "Local music"
-                            "gallery" -> "Photo collection"
-                            "browser" -> "Web search and shortcuts"
-                            "shortcut" -> "Installed app shortcut"
-                            else -> "MiniSpace card"
+                    loadFailed -> Text("Saved widgets couldn't be loaded. Close this screen and try again.")
+                    else -> {
+                        val loadedWidgets = checkNotNull(widgets)
+                        if (loadedWidgets.isEmpty()) {
+                            Text("No saved widgets yet. Create one in MiniSpace, then return here.")
                         }
-                        WidgetChoice(title = widget.title, subtitle = description) { onSelect(widget.id) }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            item {
+                                WidgetChoice(title = "Digital clock", subtitle = "Time and date") { onSelect(0L) }
+                            }
+                            items(loadedWidgets, key = { it.id }) { widget ->
+                                val description = when (widget.type) {
+                                    "clock" -> "Digital or analog clock"
+                                    "notes" -> widget.data.ifBlank { "Tap to write a note" }
+                                    WidgetTypes.LOCAL_VIDEO -> if (widget.data.isBlank()) "No video file selected" else "Local video"
+                                    "youtube" -> "YouTube video"
+                                    "music" -> "Local music"
+                                    "gallery" -> "Photo collection"
+                                    "browser" -> "Web search and shortcuts"
+                                    "shortcut" -> "Installed app shortcut"
+                                    else -> "MiniSpace card"
+                                }
+                                WidgetChoice(title = widget.title, subtitle = description) {
+                                    onSelect(widget.id)
+                                }
+                            }
+                        }
                     }
                 }
             }

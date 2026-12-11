@@ -37,14 +37,13 @@ import androidx.glance.layout.padding
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import kotlinx.coroutines.flow.first
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.max
 import kotlin.math.min
 
 internal object WidgetInstanceConfig {
-    const val PREFERENCES = "widget_instances"
+    const val LEGACY_PREFERENCES = "widget_instances"
 
     fun key(appWidgetId: Int) = "item_$appWidgetId"
 }
@@ -55,16 +54,29 @@ class MiniSpaceGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
-        val preferences = context.getSharedPreferences(WidgetInstanceConfig.PREFERENCES, Context.MODE_PRIVATE)
-        val hasSelection = preferences.contains(WidgetInstanceConfig.key(appWidgetId))
-        val selectedId = preferences.getLong(WidgetInstanceConfig.key(appWidgetId), -1L)
-        val selectedWidget = if (selectedId > 0) {
-            MiniSpaceDatabase.get(context).widgetDao().observeAll().first().firstOrNull { it.id == selectedId }
-        } else {
-            null
-        }
+        val configDao = MiniSpaceDatabase.get(context).homeWidgetConfigDao()
+        val databaseConfig = configDao.getForAppWidget(appWidgetId)
+        val legacyPreferences = context.getSharedPreferences(
+            WidgetInstanceConfig.LEGACY_PREFERENCES,
+            Context.MODE_PRIVATE
+        )
+        val hasLegacyConfig = legacyPreferences.contains(WidgetInstanceConfig.key(appWidgetId))
+        val selectedId = databaseConfig?.dashboardWidgetId
+            ?: if (hasLegacyConfig) {
+                val legacyId = legacyPreferences.getLong(WidgetInstanceConfig.key(appWidgetId), -1L)
+                if (legacyId >= 0L) {
+                    configDao.save(HomeWidgetConfig(appWidgetId, legacyId))
+                }
+                legacyId
+            } else {
+                -1L
+            }
+        val hasSelection = databaseConfig != null || hasLegacyConfig
+        val selectedWidget =
+            if (selectedId > 0) MiniSpaceDatabase.get(context).widgetDao().getById(selectedId) else null
         val isDigitalClock = hasSelection && selectedId == 0L
-        val thumbnail = if (selectedWidget?.type == "video" && selectedWidget.data.isNotBlank()) {
+        val savedCardMissing = hasSelection && selectedId > 0 && selectedWidget == null
+        val thumbnail = if (selectedWidget?.type == WidgetTypes.LOCAL_VIDEO && selectedWidget.data.isNotBlank()) {
             readVideoThumbnail(context, selectedWidget.data)
         } else {
             null
@@ -75,22 +87,24 @@ class MiniSpaceGlanceWidget : GlanceAppWidget() {
             val size = LocalSize.current
             val selectedData = selectedWidget?.data.orEmpty()
             val title = when {
+                savedCardMissing -> "Widget needs setup"
                 selectedWidget?.type == "clock" -> now.format(DateTimeFormatter.ofPattern("HH:mm"))
                 isDigitalClock -> now.format(DateTimeFormatter.ofPattern("HH:mm"))
                 else -> selectedWidget?.title ?: "MiniSpace"
             }
             val subtitle = when {
+                savedCardMissing -> "Saved card not found. Reconfigure this home-screen widget."
                 selectedWidget?.type == "clock" || isDigitalClock ->
                     now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))
                 selectedWidget?.type == "notes" ->
                     selectedData.ifBlank { "Tap to write a note" }.take(90)
                 selectedWidget?.type == "gallery" ->
                     "${selectedData.split("|").count(String::isNotBlank)} selected photos"
-                selectedWidget?.type == "video" && selectedData.isBlank() ->
+                selectedWidget?.type == WidgetTypes.LOCAL_VIDEO && selectedData.isBlank() ->
                     "Select a local video in MiniSpace"
-                selectedWidget?.type == "video" && thumbnail == null ->
+                selectedWidget?.type == WidgetTypes.LOCAL_VIDEO && thumbnail == null ->
                     "Video unavailable · choose another file"
-                selectedWidget?.type == "video" ->
+                selectedWidget?.type == WidgetTypes.LOCAL_VIDEO ->
                     "Your local video"
                 selectedWidget?.type == "youtube" -> "Tap to open this YouTube video"
                 selectedWidget?.type == "music" ->
@@ -120,7 +134,7 @@ class MiniSpaceGlanceWidget : GlanceAppWidget() {
                     style = TextStyle(color = ColorProvider(Color(0xFFB7C7FF)), fontSize = 12.sp),
                     maxLines = 2
                 )
-                if (selectedWidget?.type == "video") {
+                if (selectedWidget?.type == WidgetTypes.LOCAL_VIDEO) {
                     if (thumbnail != null) {
                         val imageHeight = videoImageHeight(size.width.value, size.height.value, thumbnail, selectedWidget.videoAspectMode)
                         val image = cropForWidget(thumbnail, size.width.value / max(1f, imageHeight), selectedWidget.videoAspectMode)
@@ -157,11 +171,18 @@ class MiniSpaceGlanceWidget : GlanceAppWidget() {
                         )
                     }
                 }
-                if (selectedWidget?.type !in setOf("video", "gallery")) {
+                if (selectedWidget?.type !in setOf(WidgetTypes.LOCAL_VIDEO, "gallery")) {
                     Row(modifier = GlanceModifier.padding(top = 8.dp)) {
                         Text("✦", style = TextStyle(color = ColorProvider(Color(0xFF51D6FF)), fontSize = 16.sp))
                         Text(
-                            text = " MiniSpace  ·  ${if (isDigitalClock) "Clock" else selectedWidget?.let { widgetTypeLabel(it.type) } ?: "No selection"}",
+                            text = " MiniSpace  ·  ${
+                                when {
+                                    savedCardMissing -> "Card unavailable"
+                                    isDigitalClock -> "Clock"
+                                    selectedWidget != null -> widgetTypeLabel(selectedWidget.type)
+                                    else -> "No selection"
+                                }
+                            }",
                             style = TextStyle(color = ColorProvider(Color.White), fontSize = 12.sp)
                         )
                     }
@@ -257,7 +278,7 @@ private fun cropForWidget(bitmap: Bitmap, targetRatio: Float, mode: String): Bit
 
 private fun widgetTypeLabel(type: String): String = when (type) {
     "youtube" -> "YouTube"
-    "video" -> "Local video"
+    WidgetTypes.LOCAL_VIDEO -> "Local video"
     "music" -> "Music"
     "gallery" -> "Gallery"
     "browser" -> "Browser"
