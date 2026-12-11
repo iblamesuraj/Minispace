@@ -103,6 +103,8 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+private const val DASHBOARD_TAG = "MiniSpaceDashboard"
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,7 +115,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val VIDEO_URI_KEY = "video_uri"
         const val EXTRA_WIDGET_VIDEO_URI = "com.minispace.app.extra.WIDGET_VIDEO_URI"
-        private const val TAG = "MiniSpaceDashboard"
     }
 }
 
@@ -181,7 +182,7 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }.onFailure {
-                Log.e(TAG, "Failed to persist access to selected video: $uri", it)
+                Log.e(DASHBOARD_TAG, "Failed to persist access to selected video: $uri", it)
                 Toast.makeText(context, "Access could not be saved. Please select the file again.", Toast.LENGTH_LONG).show()
             }.isSuccess
             if (permissionSaved) {
@@ -200,7 +201,7 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                             .putString(MainActivity.VIDEO_URI_KEY, uri.toString()).apply()
                         refreshMiniSpaceWidgets(context)
                     } catch (error: Exception) {
-                        Log.e(TAG, "Failed to save selected video for card $id", error)
+                        Log.e(DASHBOARD_TAG, "Failed to save selected video for card $id", error)
                         Toast.makeText(context, "Couldn't save this video. Please try selecting it again.", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -232,7 +233,7 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                         }
                         refreshMiniSpaceWidgets(context)
                     } catch (error: Exception) {
-                        Log.e(TAG, "Failed to save selected files for card $id", error)
+                        Log.e(DASHBOARD_TAG, "Failed to save selected files for card $id", error)
                         Toast.makeText(context, "Couldn't save the selected files.", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -353,12 +354,12 @@ private fun MiniSpaceDashboard(initialVideoUri: String?) {
                                                         )
                                                     )
                                                 } catch (error: Exception) {
-                                                    Log.e(TAG, "Failed to create ${kind.id} dashboard card", error)
+                                                    Log.e(DASHBOARD_TAG, "Failed to create ${kind.id} dashboard card", error)
                                                     Toast.makeText(context, "Couldn't create this widget.", Toast.LENGTH_LONG).show()
                                                     return@launch
                                                 }
                                                 if (id <= 0L) {
-                                                    Log.e(TAG, "Room returned an invalid ID for ${kind.id}: $id")
+                                                    Log.e(DASHBOARD_TAG, "Room returned an invalid ID for ${kind.id}: $id")
                                                     Toast.makeText(context, "Couldn't create this widget.", Toast.LENGTH_LONG).show()
                                                     return@launch
                                                 }
